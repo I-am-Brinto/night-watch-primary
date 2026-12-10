@@ -109,12 +109,19 @@ class Session:
             except Exception:
                 result = error(500, "INTERNAL_ERROR")
 
-            self.done[seq] = (payload, result)
+            status, body = result
 
+            if status != 400:
+                # HTTP 200 and 422 consume the sequence.
+                self.done[seq] = (payload, result)
+                self.next_seq += 1
+
+            # HTTP 400 must not consume the sequence.
             if not future.done():
                 future.set_result(result)
 
-            self.next_seq += 1
+            if status == 400:
+                break
 
         # A previous gap timer is no longer relevant.
         if self.timer is not None:

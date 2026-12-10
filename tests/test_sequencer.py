@@ -141,3 +141,61 @@ def test_session_instances_are_isolated():
         assert second_processed == [1]
 
     asyncio.run(run())
+
+
+def test_http_400_does_not_consume_sequence():
+    async def run():
+        attempts = []
+
+        def handler(event):
+            attempts.append(event["value"])
+
+            if event["value"] == "invalid":
+                return 400, {"error": "INVALID_FIELD"}
+
+            return 200, {"decision": "ACK"}
+
+        s = Session(handler, gap_ms=100)
+
+        invalid = await s.submit({
+            "seq": 1,
+            "value": "invalid"
+        })
+
+        assert invalid == (400, {"error": "INVALID_FIELD"})
+        assert s.next_seq == 1
+        assert 1 not in s.done
+
+        valid = await s.submit({
+            "seq": 1,
+            "value": "valid"
+        })
+
+        assert valid == (200, {"decision": "ACK"})
+        assert s.next_seq == 2
+        assert 1 in s.done
+
+        assert attempts == ["invalid", "valid"]
+
+    asyncio.run(run())
+
+
+def test_http_422_consumes_sequence_and_is_cached():
+    async def run():
+        calls = []
+
+        def handler(event):
+            calls.append(event["seq"])
+            return 422, {"error": "COMPILATION_FAILED"}
+
+        s = Session(handler)
+
+        first = await s.submit({"seq": 1})
+        duplicate = await s.submit({"seq": 1})
+
+        assert first == (422, {"error": "COMPILATION_FAILED"})
+        assert duplicate == first
+        assert s.next_seq == 2
+        assert calls == [1]
+
+    asyncio.run(run())
