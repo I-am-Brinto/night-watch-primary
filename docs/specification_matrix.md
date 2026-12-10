@@ -26,8 +26,10 @@
 | R-RUL-01 | Deterministic rule compiler + AST evaluator; strict JSON typing; Unicode NFC + lowercase for `contains_any`; sorted by `(priority asc, id code-point asc)`; `stop` flag halts further rule evaluation | Master Pipeline §2F, §5, Night 0 | `app/rules/compiler.py`, `app/rules/evaluator.py` | `tests/rules/test_compiler_and_evaluator.py` |
 | R-DEP-01 | Single Uvicorn worker, binds to `$PORT`, Dockerized, 8s per-request budget | PS §12 (p.15), Master Pipeline §4 | `Dockerfile`, `app/main.py` | `docs/deployment.md` |
 
-## Explicitly Isolated Policies Awaiting `Night_Watch_Rule_Language.pdf`
-Because `Night_Watch_Rule_Language.pdf` was not attached in the workspace, the following policies are cleanly isolated in `app/rules/policy.py` and `app/features/keyword_registry.py` so they can be updated in minutes without architectural changes if the PDF is provided later:
-1. **Multi-rule outcome precedence** (`app/rules/policy.py`): When multiple continuing (`stop=false`) rules match with different decisions, default policy selects `DECLINE > HOLD > APPROVE` and accumulates `reason_codes` in evaluation order (deduplicated while preserving first-seen order).
-2. **Complete §2 Keyword Table** (`app/features/keyword_registry.py`): Night 0's exact keywords (`f.mins_since_sim_swap`, `counterparty.is_new`, `f.out_count_10m`, `f.failed_logins_45m`) and PS §10.4's `counterparty.confirmed_fraud` are verified directly; additional standard temporal features are registered cleanly in the metadata table and can be tuned/extended from §2.
-3. **Complete §1.7 Spoken Wording Variants** (`app/rules/compiler.py`): Supports all Night 0 rule phrasings and rich constrained-English grammar patterns (AND/OR/NOT nesting, comparators, lists, quoted strings, Bangla/Banglish memos, freeze/stop clauses).
+## Official `Night_Watch_Rule_Language.pdf` Sync Status
+- **100% Synced with `Night_Watch_Rule_Language.pdf` (§1.1–§1.8, §2 pp. 1–16)**:
+  - All **36 `event.*` fields**, **8 built-in facts**, and **49 `f.*` temporal features** are implemented in `app/features/keyword_registry.py`, `app/features/builtins.py`, and `app/features/feature_engine.py` with exact official grouping keys, windows, filters, `include_current` flags, and empty behaviors.
+  - All **§1.4 operator semantics** (`is_missing` ignores value; `in`/`not_in` empty & mixed-type arrays; `contains_any` Unicode NFC + lowercase + `""` match; strict JSON typing) are enforced in `app/rules/evaluator.py`.
+  - **§1.6 item 5 unknown-keyword-as-missing** (no spurious 422 on undefined concepts/windows) and **§1.7 spoken conventions** (typed mismatches, empty groups/lists, exact Night 0 R-1/R-2 p. 8 ASTs) are enforced in `app/rules/compiler.py`.
+- **Isolated Policy** (`app/rules/policy.py`):
+  - Multi-rule combination when multiple continuing (`stop=false`) rules match with different decisions uses `DECLINE > HOLD > APPROVE` precedence and evaluation-order deduplicated `reason_codes`.

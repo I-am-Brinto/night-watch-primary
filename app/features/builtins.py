@@ -1,15 +1,16 @@
 """Event field extraction and built-in derived fact computation for Night Watch.
 
+Synced with official Night_Watch_Rule_Language.pdf §1.5 & §2 (p. 11).
 Dependency rule: May import only stdlib, app.state.models, and app.features.keyword_registry.
 All numeric arithmetic is pure integer math (no floating-point division or rounding).
 """
 
 from __future__ import annotations
 
-from datetime import timedelta, timezone
+from datetime import date, timedelta, timezone
 from typing import Any
 
-from app.state.models import CanonicalEvent, SessionState
+from app.state.models import CanonicalEvent, EventType, SessionState
 
 DHAKA_TZ = timezone(timedelta(hours=6))
 
@@ -20,103 +21,43 @@ def _is_strict_int(val: Any) -> bool:
 
 
 def extract_event_field(keyword: str, event: CanonicalEvent) -> Any:
-    """Extract an event.*, customer.*, counterparty.*, or merchant.* field directly
-    from CanonicalEvent.raw_payload without type coercion.
+    """Extract an event.<path> field directly from CanonicalEvent.raw_payload.
 
-    Returns None if the field or parent object is absent or null.
+    Walks `keyword.removeprefix("event.").split(".")` on `event.raw_payload` without
+    type coercion:
+    - Absent key or None -> None (missing).
+    - Empty string "" is present (returns "").
+    - Array elements cannot be addressed (non-dict intermediate -> None).
     """
-    payload = event.raw_payload
+    if not keyword.startswith("event."):
+        return None
 
-    if keyword.startswith("event."):
-        field_name = keyword[6:]
-        if field_name == "type":
-            if "type" in payload:
-                return payload["type"]
-            return event.type.value
-        return payload.get(field_name)
+    path = keyword.removeprefix("event.")
+    if not path:
+        return None
 
-    if keyword.startswith("customer."):
-        cust = payload.get("customer")
-        if not isinstance(cust, dict):
+    parts = path.split(".")
+    if parts == ["type"] and "type" not in event.raw_payload:
+        return event.type.value
+
+    curr: Any = event.raw_payload
+    for part in parts:
+        if not isinstance(curr, dict) or part not in curr:
             return None
-        return cust.get(keyword[9:])
-
-    if keyword.startswith("counterparty."):
-        cp = payload.get("counterparty")
-        if not isinstance(cp, dict):
+        curr = curr[part]
+        if curr is None:
             return None
-        return cp.get(keyword[13:])
-
-    if keyword.startswith("merchant."):
-        merch = payload.get("merchant")
-        if not isinstance(merch, dict):
-            return None
-        return merch.get(keyword[9:])
-
-    return None
+    return curr
 
 
-def _compute_counterparty_is_new(event: CanonicalEvent, session_state: SessionState) -> Any:
-    cp = event.raw_payload.get("counterparty")
-    if not isinstance(cp, dict):
-        return None
-    if cp.get("first_seen") is not None:
-        return False
-    cust_id = event.customer_id
-    cp_account_id = cp.get("account_id")
-    if cust_id is not None and isinstance(cp_account_id, str):
-        known_payees = session_state.known_payees_by_customer.get(cust_id)
-        if known_payees and cp_account_id in known_payees:
-            return False
-    return True
-
-
-def _compute_counterparty_confirmed_fraud(
-    event: CanonicalEvent, session_state: SessionState
-) -> Any:
-    cp = event.raw_payload.get("counterparty")
-    if not isinstance(cp, dict):
-        return None
-    cp_account_id = cp.get("account_id")
-    if not isinstance(cp_account_id, str):
-        return None
-    return cp_account_id in session_state.confirmed_fraud_payees
-
-
-def _compute_device_is_new(event: CanonicalEvent, session_state: SessionState) -> Any:
-    device_id = event.raw_payload.get("device_id")
-    cust_id = event.customer_id
-    if not isinstance(device_id, str) or cust_id is None:
-        return None
-    known_devices = session_state.known_devices_by_customer.get(cust_id, set())
-    return device_id not in known_devices
-
-
-def _compute_geo_is_home(event: CanonicalEvent, _session_state: SessionState) -> Any:
-    event_geo = event.raw_payload.get("geo")
-    cust = event.customer
-    home_geo = cust.get("home_geo") if cust is not None else None
-    if not isinstance(event_geo, str) or not isinstance(home_geo, str):
-        return None
-    return event_geo == home_geo
-
-
-def _compute_geo_mismatch(event: CanonicalEvent, _session_state: SessionState) -> Any:
-    is_home = _compute_geo_is_home(event, _session_state)
-    if is_home is None:
-        return None
-    return not is_home
-
-
-def _compute_tx_hour_dhaka(event: CanonicalEvent, _session_state: SessionState) -> int:
-    return event.ts.astimezone(DHAKA_TZ).hour
-
-
-def _compute_tx_is_night(event: CanonicalEvent, session_state: SessionState) -> bool:
-    return session_state.config.night_start <= event.ts <= session_state.config.night_end
+# ---------------------------------------------------------------------------
+# 8 Official Built-In Derived Facts (§1.5 & §2 p. 11)
+# ---------------------------------------------------------------------------
 
 
 def _compute_account_balance(event: CanonicalEvent, session_state: SessionState) -> Any:
+    if not event.is_money_out:
+        return None
     account_id = event.account_id
     if account_id is None:
         return None
@@ -126,51 +67,126 @@ def _compute_account_balance(event: CanonicalEvent, session_state: SessionState)
     return account.available_balance
 
 
-def _compute_tx_pct_of_balance(event: CanonicalEvent, session_state: SessionState) -> Any:
-    amount = event.amount
-    if amount is None:
+def _compute_txn_hour(event: CanonicalEvent, _session_state: SessionState) -> Any:
+    if not event.is_money_out:
         return None
-    balance = _compute_account_balance(event, session_state)
-    if not _is_strict_int(balance) or balance <= 0:
-        return None
-    return (amount * 100) // balance
+    return event.ts.astimezone(DHAKA_TZ).hour
 
 
-def _compute_tx_multiple_of_avg_monthly_out(
+def _compute_txn_geo_is_home(event: CanonicalEvent, _session_state: SessionState) -> Any:
+    if event.type not in (EventType.TRANSFER, EventType.MFS_CASHOUT):
+        return None
+    event_geo = event.raw_payload.get("geo")
+    cust = event.customer
+    home_geo = cust.get("home_geo") if cust is not None else None
+    if not isinstance(event_geo, str) or not isinstance(home_geo, str):
+        return None
+    return event_geo == home_geo
+
+
+def _compute_txn_amount_pct_of_monthly_avg(
     event: CanonicalEvent, _session_state: SessionState
 ) -> Any:
+    if not event.is_money_out:
+        return None
     amount = event.amount
     if amount is None:
         return None
     cust = event.customer
     avg_monthly_out = cust.get("avg_monthly_out") if cust is not None else None
-    if not _is_strict_int(avg_monthly_out) or avg_monthly_out <= 0:
+    if not _is_strict_int(avg_monthly_out):
         return None
-    return amount // avg_monthly_out
+    return (amount * 100) // max(1, avg_monthly_out)
 
 
-def _compute_merchant_is_foreign(event: CanonicalEvent, _session_state: SessionState) -> Any:
-    merch = event.raw_payload.get("merchant")
-    if not isinstance(merch, dict):
+def _compute_counterparty_is_new(
+    event: CanonicalEvent, _session_state: SessionState
+) -> Any:
+    if event.type != EventType.TRANSFER:
         return None
-    country = merch.get("country")
-    if not isinstance(country, str):
+    cp = event.raw_payload.get("counterparty")
+    if not isinstance(cp, dict):
         return None
-    return country != "BD"
+    return cp.get("first_seen") is None
+
+
+def _compute_counterparty_first_seen_days(
+    event: CanonicalEvent, _session_state: SessionState
+) -> Any:
+    if event.type != EventType.TRANSFER:
+        return None
+    cp = event.raw_payload.get("counterparty")
+    if not isinstance(cp, dict):
+        return None
+    first_seen = cp.get("first_seen")
+    if not isinstance(first_seen, str):
+        return None
+    try:
+        first_seen_date = date.fromisoformat(first_seen)
+    except ValueError:
+        return None
+    event_dhaka_date = event.ts.astimezone(DHAKA_TZ).date()
+    return (event_dhaka_date - first_seen_date).days
+
+
+def _compute_counterparty_confirmed_fraud(
+    event: CanonicalEvent, session_state: SessionState
+) -> Any:
+    if event.type != EventType.TRANSFER:
+        return None
+    cp = event.raw_payload.get("counterparty")
+    if not isinstance(cp, dict):
+        return None
+    cp_account_id = cp.get("account_id")
+    if not isinstance(cp_account_id, str):
+        return None
+    return cp_account_id in session_state.confirmed_fraud_payees
+
+
+def _compute_counterparty_mins_since_beneficiary_add(
+    event: CanonicalEvent, session_state: SessionState
+) -> Any:
+    if event.type != EventType.TRANSFER:
+        return None
+    cust_id = event.customer_id
+    cp = event.raw_payload.get("counterparty")
+    cp_account_id = cp.get("account_id") if isinstance(cp, dict) else None
+    if cust_id is None or not isinstance(cp_account_id, str):
+        return None
+
+    candidates = session_state.events_by_customer.get(cust_id, ())
+    latest_entry = None
+    for entry in candidates:
+        if entry.event.seq == event.seq:
+            continue
+        if entry.event.type != EventType.BENEFICIARY_ADD:
+            continue
+        if entry.event.ts > event.ts:
+            continue
+        ben = entry.event.raw_payload.get("beneficiary")
+        if not isinstance(ben, dict) or ben.get("account_id") != cp_account_id:
+            continue
+        if latest_entry is None or (entry.event.ts, entry.event.seq) > (
+            latest_entry.event.ts,
+            latest_entry.event.seq,
+        ):
+            latest_entry = entry
+
+    if latest_entry is None:
+        return None
+    delta = event.ts - latest_entry.event.ts
+    return (delta.days * 86400 + delta.seconds) // 60
 
 
 _BUILTIN_COMPUTERS = {
-    "counterparty.is_new": _compute_counterparty_is_new,
-    "counterparty.confirmed_fraud": _compute_counterparty_confirmed_fraud,
-    "device.is_new": _compute_device_is_new,
-    "geo.is_home": _compute_geo_is_home,
-    "geo.mismatch": _compute_geo_mismatch,
-    "tx.hour_dhaka": _compute_tx_hour_dhaka,
-    "tx.is_night": _compute_tx_is_night,
     "account.balance": _compute_account_balance,
-    "tx.pct_of_balance": _compute_tx_pct_of_balance,
-    "tx.multiple_of_avg_monthly_out": _compute_tx_multiple_of_avg_monthly_out,
-    "merchant.is_foreign": _compute_merchant_is_foreign,
+    "txn.hour": _compute_txn_hour,
+    "txn.geo_is_home": _compute_txn_geo_is_home,
+    "txn.amount_pct_of_monthly_avg": _compute_txn_amount_pct_of_monthly_avg,
+    "counterparty.is_new": _compute_counterparty_is_new,
+    "counterparty.first_seen_days": _compute_counterparty_first_seen_days,
+    "counterparty.confirmed_fraud": _compute_counterparty_confirmed_fraud,
+    "counterparty.mins_since_beneficiary_add": _compute_counterparty_mins_since_beneficiary_add,
 }
 
 

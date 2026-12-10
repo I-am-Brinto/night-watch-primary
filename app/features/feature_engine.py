@@ -1,8 +1,9 @@
 """Metadata-driven temporal feature engine and session history indexer for Night Watch.
 
+Synced with official Night_Watch_Rule_Language.pdf §1.6 & §2 (pp. 5–6, 11–15).
 Every f.* feature is computed strictly from its KeywordSpec metadata in
 app/features/keyword_registry.py (source_event_types, grouping_key, window_minutes,
-filter_name, aggregation, include_current, empty_behavior).
+filter_name, aggregation, target_field, include_current, empty_behavior).
 """
 
 from __future__ import annotations
@@ -48,37 +49,24 @@ def record_event_in_history(
     if cust_id is not None:
         session_state.events_by_customer.setdefault(cust_id, []).append(entry)
 
-    # 2. Account index (sender/owner + INTERNAL transfer receiver if in session accounts)
+    # 2. Account index (strictly by event.account_id — no dual-indexing of INTERNAL receivers)
     account_id = event.account_id
     if account_id is not None:
         session_state.events_by_account.setdefault(account_id, []).append(entry)
 
-    cp = payload.get("counterparty")
-    cp_account_id = cp.get("account_id") if isinstance(cp, dict) else None
-    if (
-        event.type == EventType.TRANSFER
-        and payload.get("rail") == "INTERNAL"
-        and isinstance(cp_account_id, str)
-        and cp_account_id in session_state.accounts
-        and cp_account_id != account_id
-    ):
-        session_state.events_by_account.setdefault(cp_account_id, []).append(entry)
-
-    # 3. Device index
+    # 3. Device index (strictly by event.device_id)
     device_id = payload.get("device_id")
     if isinstance(device_id, str):
         session_state.events_by_device.setdefault(device_id, []).append(entry)
-    if event.type == EventType.DEVICE_CHANGE:
-        new_dev = payload.get("new_device_id")
-        if isinstance(new_dev, str) and new_dev != device_id:
-            session_state.events_by_device.setdefault(new_dev, []).append(entry)
 
     # 4. Card index
     card_id = payload.get("card_id")
     if isinstance(card_id, str):
         session_state.events_by_card.setdefault(card_id, []).append(entry)
 
-    # 5. Payee index
+    # 5. Payee index (counterparty.account_id)
+    cp = payload.get("counterparty")
+    cp_account_id = cp.get("account_id") if isinstance(cp, dict) else None
     if isinstance(cp_account_id, str):
         session_state.events_by_payee.setdefault(cp_account_id, []).append(entry)
 
@@ -87,10 +75,25 @@ def record_event_in_history(
     if isinstance(agent_id, str):
         session_state.events_by_agent.setdefault(agent_id, []).append(entry)
 
-    # 7. Known devices by customer
+    # 7. Auxiliary customer sets (beneficiaries / known devices / known payees)
     if cust_id is not None:
-        if event.type == EventType.LOGIN:
-            if payload.get("success") is True and isinstance(device_id, str):
+        if event.type == EventType.BENEFICIARY_ADD:
+            ben = payload.get("beneficiary")
+            ben_acc = ben.get("account_id") if isinstance(ben, dict) else None
+            if isinstance(ben_acc, str):
+                session_state.beneficiaries_by_customer.setdefault(cust_id, set()).add(
+                    ben_acc
+                )
+        elif (
+            event.type == EventType.TRANSFER
+            and decision in ("APPROVE", "HOLD")
+            and isinstance(cp_account_id, str)
+        ):
+            session_state.known_payees_by_customer.setdefault(cust_id, set()).add(
+                cp_account_id
+            )
+        if event.type == EventType.LOGIN and payload.get("success") is True:
+            if isinstance(device_id, str):
                 session_state.known_devices_by_customer.setdefault(cust_id, set()).add(
                     device_id
                 )
@@ -101,33 +104,6 @@ def record_event_in_history(
                     session_state.known_devices_by_customer.setdefault(
                         cust_id, set()
                     ).add(dev_val)
-        elif event.is_money_event:
-            if isinstance(device_id, str):
-                session_state.known_devices_by_customer.setdefault(cust_id, set()).add(
-                    device_id
-                )
-
-    # 8. Known payees and beneficiaries by customer
-    if cust_id is not None:
-        if (
-            event.type == EventType.TRANSFER
-            and decision in ("APPROVE", "HOLD")
-            and isinstance(cp_account_id, str)
-        ):
-            session_state.known_payees_by_customer.setdefault(cust_id, set()).add(
-                cp_account_id
-            )
-        elif event.type == EventType.BENEFICIARY_ADD:
-            ben_acc = (
-                cp_account_id
-                if isinstance(cp_account_id, str)
-                else payload.get("beneficiary_account_id")
-                or payload.get("payee_account_id")
-            )
-            if isinstance(ben_acc, str):
-                session_state.beneficiaries_by_customer.setdefault(cust_id, set()).add(
-                    ben_acc
-                )
 
 
 def _empty_result(spec: KeywordSpec) -> Any:
@@ -139,7 +115,8 @@ def _get_candidates(
 ) -> Optional[list[HistoryEntry]]:
     """Fetch candidate history entries using the grouping_key acceleration index.
 
-    Returns None if the event lacks the required grouping key.
+    Returns None if the current event has no value at the feature's grouping key
+    (per §1.6 item 3: feature is then missing / None regardless of empty_behavior).
     """
     gk = spec.grouping_key
     if gk is None:
@@ -176,50 +153,32 @@ def _get_candidates(
             return None
         return list(session_state.events_by_payee.get(key, ()))
 
-    if gk == "agent":
-        key = event.raw_payload.get("agent_id")
-        if not isinstance(key, str):
-            return None
-        return list(session_state.events_by_agent.get(key, ()))
-
     return None
 
 
-def _matches_filter(
-    filter_name: Optional[str],
-    entry: HistoryEntry,
-    current_event: CanonicalEvent,
-    spec: KeywordSpec,
-) -> bool:
+def _matches_filter(filter_name: Optional[str], entry: HistoryEntry) -> bool:
     if filter_name is None:
-        # For account-grouped non-incoming features, ensure the entry's own account_id
-        # matches (excluding INTERNAL transfers where this account was the receiver).
-        if spec.grouping_key == "account":
-            return entry.event.account_id == current_event.account_id
         return True
 
+    payload = entry.event.raw_payload
+
     if filter_name == "login_failed":
-        return entry.event.raw_payload.get("success") is False
+        return payload.get("success") is False
 
-    if filter_name == "small_card_txn":
-        amt = entry.event.amount
-        return amt is not None and amt <= 500
+    if filter_name == "login_success":
+        return payload.get("success") is True
 
-    if filter_name == "incoming_credit_to_account":
-        target_account = current_event.account_id
-        if target_account is None:
-            return False
-        if entry.event.type in (EventType.SALARY_CREDIT, EventType.REMITTANCE_IN):
-            return entry.event.account_id == target_account
-        if entry.event.type == EventType.TRANSFER:
-            cp = entry.event.raw_payload.get("counterparty")
-            cp_acc = cp.get("account_id") if isinstance(cp, dict) else None
-            return (
-                entry.event.raw_payload.get("rail") == "INTERNAL"
-                and cp_acc == target_account
-                and entry.decision == "APPROVE"
-            )
-        return False
+    if filter_name == "amount_gte_10000":
+        amt = payload.get("amount")
+        return isinstance(amt, int) and not isinstance(amt, bool) and amt >= 10000
+
+    if filter_name == "amount_lte_100":
+        amt = payload.get("amount")
+        return isinstance(amt, int) and not isinstance(amt, bool) and amt <= 100
+
+    if filter_name == "counterparty_first_seen_null":
+        cp = payload.get("counterparty")
+        return isinstance(cp, dict) and cp.get("first_seen") is None
 
     return False
 
@@ -229,8 +188,10 @@ def compute_feature(
 ) -> Any:
     """Compute a single f.* temporal feature strictly from its KeywordSpec metadata."""
     candidates = _get_candidates(spec, event, session_state)
+    # §1.6 item 3: If the current event has no value at the grouping key,
+    # the feature is missing (None), even if empty_behavior == "zero".
     if candidates is None:
-        return _empty_result(spec)
+        return None
 
     if spec.include_current:
         if all(e.event.seq != event.seq for e in candidates):
@@ -257,7 +218,7 @@ def compute_feature(
         if max_delta is not None and delta > max_delta:
             continue
 
-        if not _matches_filter(spec.filter_name, entry, event, spec):
+        if not _matches_filter(spec.filter_name, entry):
             continue
 
         matched.append(entry)
@@ -277,39 +238,40 @@ def compute_feature(
                 total += amt
         return total
 
+    if agg == "max_amount":
+        max_val: Optional[int] = None
+        for entry in matched:
+            amt = entry.event.amount
+            if amt is not None:
+                if max_val is None or amt > max_val:
+                    max_val = amt
+        return max_val
+
+    if agg == "distinct":
+        if spec.target_field is None:
+            return 0
+        distinct_vals: set[tuple[type, Any]] = set()
+        for entry in matched:
+            val = extract_event_field(spec.target_field, entry.event)
+            if val is None:
+                continue
+            try:
+                distinct_vals.add((type(val), val))
+            except TypeError:
+                continue
+        return len(distinct_vals)
+
+    if agg == "latest_field":
+        if spec.target_field is None:
+            return None
+        latest = max(matched, key=lambda e: (e.event.ts, e.event.seq))
+        return extract_event_field(spec.target_field, latest.event)
+
     if agg == "mins_since_latest":
-        latest = max(matched, key=lambda e: e.event.ts)
+        latest = max(matched, key=lambda e: (e.event.ts, e.event.seq))
         delta = event.ts - latest.event.ts
         total_seconds = delta.days * 86400 + delta.seconds
         return total_seconds // 60
-
-    if agg == "distinct_merchants":
-        merchants: set[str] = set()
-        for entry in matched:
-            merch = entry.event.raw_payload.get("merchant")
-            if isinstance(merch, dict):
-                m_id = merch.get("id")
-                if isinstance(m_id, str):
-                    merchants.add(m_id)
-        return len(merchants)
-
-    if agg == "distinct_payees":
-        payees: set[str] = set()
-        for entry in matched:
-            cp = entry.event.raw_payload.get("counterparty")
-            if isinstance(cp, dict):
-                cp_acc = cp.get("account_id")
-                if isinstance(cp_acc, str):
-                    payees.add(cp_acc)
-        return len(payees)
-
-    if agg == "distinct_customers":
-        customers: set[str] = set()
-        for entry in matched:
-            c_id = entry.event.customer_id
-            if c_id is not None:
-                customers.add(c_id)
-        return len(customers)
 
     return _empty_result(spec)
 

@@ -600,7 +600,7 @@ async def test_compilation_failed_on_rules_update_retains_previous_ruleset() -> 
                         "id": "R-UNPARSEABLE",
                         "priority": 5,
                         "enabled": True,
-                        "text": "If f.nonexistent_metric_99m >= 1, then decline it as SCAM, and stop here.",
+                        "text": "Completely garbled unparseable text with no valid condition, decision, or stop directive.",
                     }
                 ],
             },

@@ -1,11 +1,15 @@
-"""Deterministic AST evaluator for Night Watch compiled rules.
+"""Deterministic AST evaluator for Night Watch compiled rules (§1.4).
 
 Enforces strict JSON typing:
 - bool is NEVER treated as int (isinstance(x, int) and not isinstance(x, bool)).
 - No implicit coercion between str, int, and bool.
+- `is_missing` ignores `value` and returns True iff the fact is missing or None.
 - Missing key, None value, or type mismatch makes EVERY operator EXCEPT `is_missing`
   evaluate to False (including `neq` and `not_in`).
-- `contains_any` applies Unicode NFC normalization + lowercase on both sides.
+- In `in` and `not_in`, an element of a different type never equals the fact;
+  empty list `[]` makes `in` False and `not_in` True (when the fact is present).
+- `contains_any` applies Unicode NFC normalization + lowercase on both sides;
+  empty string `""` matches any present string, empty list `[]` is False.
 - `eq` / `neq` on strings are case-sensitive exact matches.
 """
 
@@ -69,10 +73,7 @@ def _eval_leaf(node: LeafCondition, facts: dict[str, Any]) -> bool:
     op = node.op
 
     if op == "is_missing":
-        # value is False -> checks presence (not missing)
-        # value is True or None -> checks missing
-        if node.value is False:
-            return not is_absent
+        # Per §1.4, value is ignored: True iff fact is missing or None.
         return is_absent
 
     # Every operator except is_missing evaluates to False on missing or None
@@ -114,12 +115,9 @@ def _eval_leaf(node: LeafCondition, facts: dict[str, Any]) -> bool:
         ta = _strict_type_tag(raw_val)
         if ta is None:
             return False
-        if len(node.value) == 0:
-            return True
-        # Strict typing: if list elements do not match the fact's type, return False
-        if any(_strict_type_tag(elem) != ta for elem in node.value):
-            return False
-        return all(not _strict_equal(raw_val, elem) for elem in node.value)
+        # Per §1.4: an element of a different type never equals the fact;
+        # empty array [] returns True when fact is present/non-null.
+        return not any(_strict_equal(raw_val, elem) for elem in node.value)
 
     if op == "contains_any":
         if not _is_strict_str(raw_val):
