@@ -1,0 +1,5 @@
+NIGHT WATCH
+MASTER SOLUTION PIPELINE & TECHNICAL ARCHITECTURE
+BYTE CITY --- RUET CSE FEST 2K27 AI HACKATHON
+
+(Saved from user-provided Night_Watch_Master_Pipeline.txt; see official Problem Statement & Rule Language as primary sources of truth.)
