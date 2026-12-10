@@ -2,7 +2,7 @@ from app.rules.evaluator import evaluate
 
 
 def leaf(operator, value=None, fact="x"):
-    return {"fact": fact, "operator": operator, "value": value}
+    return {"fact": fact, "op": operator, "value": value}
 
 
 def test_missing_is_false_except_is_missing():

@@ -23,7 +23,7 @@ def evaluate(node, facts):
     if "not" in node:
         return not evaluate(node["not"], facts)
 
-    op = node["operator"]
+    op = node["op"]
     actual = facts.get(node["fact"])
 
     if op == "is_missing":
