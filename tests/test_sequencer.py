@@ -29,7 +29,18 @@ def test_validation():
     ts = "2026-12-10T20:00:00+06:00"
     event = {"session_id": "s", "seq": 1, "type": "SIM_SWAP", "ts": ts, "received_at": ts}
     assert validate(event) == "MISSING_FIELD"
-    assert validate({**event, "customer": {}}) is None
+    assert validate({
+        **event,
+        "customer": {
+            "id": "C-001",
+            "segment": "SALARIED",
+            "age_band": "26-35",
+            "account_age_days": 100,
+            "last_active_days": 1,
+            "avg_monthly_out": 30000,
+            "home_geo": "Dhaka"
+        }
+    }) is None
     assert validate({**event, "type": "X"}) == "UNKNOWN_TYPE"
     assert validate({**event, "seq": True}) == "INVALID_FIELD"
 
