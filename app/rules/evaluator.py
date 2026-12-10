@@ -51,10 +51,15 @@ def evaluate(node, facts):
         return actual <= expected
 
     if op in ("in", "not_in"):
-        same = [item for item in expected if _kind(item) == kind]
-        if expected and not same:
+        if not isinstance(expected, list):
             return False
-        return (actual in same) == (op == "in")
+
+        matched = any(
+            _kind(item) == kind and actual == item
+            for item in expected
+        )
+
+        return matched if op == "in" else not matched
 
     if op == "contains_any":
         if kind != "string":
