@@ -32,3 +32,101 @@ def test_validation():
     assert validate({**event, "customer": {}}) is None
     assert validate({**event, "type": "X"}) == "UNKNOWN_TYPE"
     assert validate({**event, "seq": True}) == "INVALID_FIELD"
+
+
+def test_pending_duplicate_and_payload_mismatch():
+    async def run():
+        processed = []
+
+        def handler(event):
+            processed.append(event["seq"])
+            return 200, {"seq": event["seq"]}
+
+        s = Session(handler, gap_ms=100)
+
+        first = asyncio.create_task(
+            s.submit({"seq": 2, "value": "original"})
+        )
+
+        await asyncio.sleep(0)
+
+        duplicate = asyncio.create_task(
+            s.submit({"seq": 2, "value": "original"})
+        )
+
+        await asyncio.sleep(0)
+
+        mismatch = await s.submit(
+            {"seq": 2, "value": "different"}
+        )
+
+        assert mismatch == (409, {"error": "PAYLOAD_MISMATCH"})
+
+        await s.submit({"seq": 1})
+
+        assert await first == (200, {"seq": 2})
+        assert await duplicate == (200, {"seq": 2})
+
+        assert processed == [1, 2]
+
+    asyncio.run(run())
+
+
+def test_gap_timeout_records_skipped_sequence():
+    async def run():
+        processed = []
+
+        def handler(event):
+            processed.append(event["seq"])
+            return 200, {"seq": event["seq"]}
+
+        s = Session(handler, gap_ms=30)
+
+        task = asyncio.create_task(
+            s.submit({"seq": 3})
+        )
+
+        result = await asyncio.wait_for(task, timeout=1)
+
+        assert result == (200, {"seq": 3})
+        assert processed == [3]
+        assert s.skipped_ranges == [(1, 2)]
+
+        late = await s.submit({"seq": 1})
+
+        assert late == (409, {"error": "STALE_SEQ"})
+
+    asyncio.run(run())
+
+
+def test_session_instances_are_isolated():
+    async def run():
+        first_processed = []
+        second_processed = []
+
+        first = Session(
+            lambda e: (
+                first_processed.append(e["seq"])
+                or (200, {"session": "first"})
+            )
+        )
+
+        second = Session(
+            lambda e: (
+                second_processed.append(e["seq"])
+                or (200, {"session": "second"})
+            )
+        )
+
+        a, b = await asyncio.gather(
+            first.submit({"seq": 1}),
+            second.submit({"seq": 1}),
+        )
+
+        assert a == (200, {"session": "first"})
+        assert b == (200, {"session": "second"})
+
+        assert first_processed == [1]
+        assert second_processed == [1]
+
+    asyncio.run(run())
