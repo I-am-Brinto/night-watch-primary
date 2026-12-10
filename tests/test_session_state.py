@@ -253,3 +253,42 @@ def test_history_and_ruleset_update():
 
     assert state.active_ruleset["version"] == "R-2"
     assert len(state.history) == 1
+
+
+def test_unknown_customer_rejected():
+    manager = SessionManager()
+
+    state = manager.create(
+        start_event("S-1", "A-1", "C-1", 50000)
+    )
+
+    event = {
+        "session_id": "S-1",
+        "seq": 2,
+        "type": "SIM_SWAP",
+        "ts": "2026-12-10T22:31:00+06:00",
+        "received_at": "2026-12-10T22:31:01+06:00",
+        "customer": customer("C-UNKNOWN"),
+    }
+
+    assert state.validate_event_context(event) == "INVALID_FIELD"
+
+
+def test_one_account_per_customer_enforced():
+    manager = SessionManager()
+
+    event = start_event("S-1", "A-1", "C-1", 50000)
+
+    event["config"]["accounts"].append({
+        "account_id": "A-2",
+        "customer_id": "C-1",
+        "balance": 70000,
+    })
+
+    try:
+        manager.create(event)
+        assert False, "Duplicate customer ownership should be rejected"
+    except ValueError:
+        pass
+
+    assert manager.exists("S-1") is False

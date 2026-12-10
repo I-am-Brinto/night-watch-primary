@@ -58,6 +58,16 @@ class NightState:
             if account_id in state.accounts:
                 raise ValueError("Duplicate account_id in session config")
 
+            customer_id = item["customer_id"]
+
+            if any(
+                account.customer_id == customer_id
+                for account in state.accounts.values()
+            ):
+                raise ValueError(
+                    "A customer cannot own multiple accounts in one session"
+                )
+
             state.accounts[account_id] = AccountState(
                 account_id=account_id,
                 customer_id=item["customer_id"],
@@ -95,6 +105,15 @@ class NightState:
 
         if customer is not None:
             customer_id = customer["id"]
+
+            # Every event customer must belong to a configured account.
+            known_customers = {
+                account.customer_id
+                for account in self.accounts.values()
+            }
+
+            if customer_id not in known_customers:
+                return "INVALID_FIELD"
 
             # A customer profile is immutable during one night.
             existing = self.customer_profiles.get(customer_id)
