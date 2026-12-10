@@ -226,4 +226,16 @@ See [docs/deployment.md](docs/deployment.md) for step-by-step platform guides an
 
 ### AI Coding Assistant Disclosure
 
-In accordance with **Rulebook §4.1**, **Google Antigravity** was used as an AI coding assistant during architecture design, implementation, testing, and documentation of this project. All code, tests, and deployment configurations were reviewed and verified against the official Night Watch Problem Statement and Night 0 reference fixture.
+In accordance with Rulebook §4.1, the following AI-assisted
+tools were used during the development of Night Watch:
+
+- Google Antigravity
+- Google Gemini
+- Anthropic Claude
+
+These tools assisted with software development activities,
+including architecture design, code implementation,
+debugging, testing, and documentation.
+
+The final implementation was evaluated against the official
+Night Watch Problem Statement and Night 0 reference fixture.
