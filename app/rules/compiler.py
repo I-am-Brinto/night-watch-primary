@@ -396,14 +396,24 @@ _EMPTY_ANY_RE = re.compile(
     re.I,
 )
 
-# Phrases where "or" is part of a comparator or predicate, NOT a boolean combinator
+# Phrases where "or" is part of a comparator, predicate, or compound noun phrase, NOT a boolean combinator
 _COMPARATOR_OR_FOLLOW_RE = re.compile(
-    r"^(?:more|less|fewer|greater|higher|lower|above|below|equal|older|younger|null|missing|cash-?outs?)\b",
+    r"^(?:more|less|fewer|greater|higher|lower|above|below|equal|older|younger|null|missing|mfs\s+cash-?outs?|cash-?outs?)\b",
+    re.I,
+)
+
+_NOUN_OR_BEFORE_RE = re.compile(
+    r"\b(?:transfers?|log\s*ins?|mfs\s+cash-?outs?|cash-?outs?|card\s+(?:payments?|transactions?|txns?)|bill\s+payments?|outgoing\s+payments?|missing|null)\s*$",
+    re.I,
+)
+
+_NOUN_OR_AFTER_RE = re.compile(
+    r"^(?:transfers?|log\s*ins?|mfs\s+cash-?outs?|cash-?outs?|card\s+(?:payments?|transactions?|txns?)|bill\s+payments?|outgoing\s+payments?|missing|null)\b",
     re.I,
 )
 
 _LIST_ITEM_START_RE = re.compile(
-    r"^(?:__STR_\d+__|the\s+(?:number|string|boolean)\s+|-?\d+\b|true\b|false\b)",
+    r"^(?:__STR_\d+__|the\s+number\s+-?[\d,]+|the\s+string\s+__STR_\d+__|the\s+boolean\s+(?:true|false)\b|-?\d+\b|true\b|false\b)",
     re.I,
 )
 
@@ -489,6 +499,9 @@ def _split_top_level_bool(s: str, op: str) -> list[str]:
                 before_chunk = s[last_idx : m_sep.start()]
                 if op == "or":
                     if _COMPARATOR_OR_FOLLOW_RE.match(after):
+                        i = m_sep.end()
+                        continue
+                    if _NOUN_OR_BEFORE_RE.search(before_chunk) and _NOUN_OR_AFTER_RE.match(after):
                         i = m_sep.end()
                         continue
                     if either_depth > 0:
@@ -940,10 +953,32 @@ _DIRECT_KW_RE = re.compile(
 )
 
 _WINDOW_STRIP_RE = re.compile(
-    r"\b(?:in\s+the\s+(?:last|past)\s+\d+\s+(?:minutes?|mins?|hours?)|"
-    r"in\s+the\s+\d+\s+(?:minutes?|mins?|hours?)\s+before\s+this\s+(?:one|event|transaction|payment)|"
-    r"within\s+(?:the\s+(?:last|past)\s+)?\d+\s+(?:minutes?|mins?|hours?)|"
-    r"over\s+the\s+(?:last|past)\s+\d+\s+(?:minutes?|mins?|hours?))\b",
+    r"\b(?:in\s+the\s+(?:(?:last|past|preceding|previous)\s+)?\d+\s+(?:minutes?|mins?|hours?)"
+    r"(?:\s+before\s+this\s+(?:one|event|transaction|payment))?|"
+    r"within\s+(?:the\s+(?:last|past|preceding|previous)\s+)?\d+\s+(?:minutes?|mins?|hours?)|"
+    r"over\s+the\s+(?:last|past|preceding|previous)\s+\d+\s+(?:minutes?|mins?|hours?))\b",
+    re.I,
+)
+
+_SMALL_CARD_FILTER_RE = re.compile(
+    r"(?:\b(?:of|with|for)\s+(?:(?:an?\s+)?(?:event\.)?amount\s+(?:of\s+)?)?|\b(?:event\.)?amount\s+)"
+    r"(?:at\s+most\s+100|100(?:\s*(?:taka|bdt))?\s+or\s+(?:less|fewer|under|below)|"
+    r"<=\s*100|no\s+more\s+than\s+100|not\s+more\s+than\s+100|up\s+to\s+100)"
+    r"(?:\s*(?:taka|bdt))?\b",
+    re.I,
+)
+
+_DEV_BIG_FILTER_RE = re.compile(
+    r"(?:\b(?:of|with|for)\s+(?:(?:an?\s+)?(?:event\.)?amount\s+(?:of\s+)?)?|\b(?:event\.)?amount\s+)"
+    r"(?:at\s+least\s+10,?000|10,?000(?:\s*(?:taka|bdt))?\s+or\s+(?:more|greater|above|over)|"
+    r">=\s*10,?000|no\s+less\s+than\s+10,?000|not\s+less\s+than\s+10,?000)"
+    r"(?:\s*(?:taka|bdt))?\b",
+    re.I,
+)
+
+_NEW_PAYEE_FILTER_RE = re.compile(
+    r"\b(?:whose|where)\s+(?:(?:the\s+)?(?:payee|counterparty)(?:'s)?\s+|(?:event\.)?counterparty\.)?"
+    r"first[_ ]seen\s+is\s+(?:missing(?:\s+or\s+null)?|null(?:\s+or\s+missing)?)\b",
     re.I,
 )
 
@@ -985,7 +1020,9 @@ _EVENT_TYPE_MAP: dict[str, str] = {
 
 def _extract_window_minutes(s: str) -> Optional[int]:
     m = re.search(
-        r"\b(?:in\s+the\s+(?:(?:last|past)\s+)?|within\s+(?:the\s+(?:last|past)\s+)?|over\s+the\s+(?:last|past)\s+)(\d+)\s+(minutes?|mins?|hours?)\b",
+        r"\b(?:in\s+the\s+(?:(?:last|past|preceding|previous)\s+)?|"
+        r"within\s+(?:the\s+(?:last|past|preceding|previous)\s+)?|"
+        r"over\s+the\s+(?:last|past|preceding|previous)\s+)(\d+)\s+(minutes?|mins?|hours?)\b",
         s,
         re.I,
     )
@@ -1054,32 +1091,38 @@ def _parse_atomic_predicate(s: str, strings: list[str]) -> ConditionNode:
     low = s.lower()
 
     # 2. Latest string features (check BEFORE mins_since so "password reset method" / "new device" don't collide)
+    _latest = r"(?:last|previous|latest|most\s+recent)(?:\s+(?:earlier|prior|previous))?"
+    _opt_scope = r"(?:\s+(?:of|for|on)\s+(?:the\s+same|this|the)\s+(?:account|customer))?"
     latest_str_patterns: tuple[tuple[str, re.Pattern[str]], ...] = (
         (
             "f.last_out_memo",
             re.compile(
-                r"^(?:the\s+)?(?:last|previous|latest)\s+(?:outgoing(?:\s+payment)?|transfer\s+or\s+cash-?out)(?:'s)?\s+memo\s+(.+)$",
+                rf"^(?:the\s+)?(?:{_latest}\s+(?:outgoing(?:\s+payment)?|transfer\s+or\s+(?:mfs\s+)?cash-?out)(?:'s)?\s+memo|"
+                rf"memo\s+(?:of|from)\s+the\s+{_latest}\s+(?:outgoing(?:\s+payment)?|transfer\s+or\s+(?:mfs\s+)?cash-?out)){_opt_scope}\s+(.+)$",
                 re.I,
             ),
         ),
         (
             "f.last_memo",
             re.compile(
-                r"^(?:the\s+)?(?:last|previous|latest)\s+(?:transfer(?:'s)?\s+)?memo\s+(.+)$",
+                rf"^(?:the\s+)?(?:{_latest}\s+(?:transfer(?:'s)?\s+)?memo|"
+                rf"memo\s+(?:of|from)\s+the\s+{_latest}\s+transfer){_opt_scope}\s+(.+)$",
                 re.I,
             ),
         ),
         (
             "f.last_reset_method",
             re.compile(
-                r"^(?:the\s+)?(?:(?:last|previous|latest)\s+password\s+reset(?:'s)?\s+method|method\s+of\s+the\s+(?:last|latest)\s+password\s+reset)\s+(.+)$",
+                rf"^(?:the\s+)?(?:{_latest}\s+password\s+reset(?:'s)?\s+method|"
+                rf"method\s+(?:of|from)\s+the\s+{_latest}\s+password\s+reset){_opt_scope}\s+(.+)$",
                 re.I,
             ),
         ),
         (
             "f.new_device",
             re.compile(
-                r"^(?:the\s+)?(?:new\s+device(?:\s+id)?\s+from\s+the\s+(?:last|latest)\s+device\s+change|(?:last|latest)\s+device\s+change(?:'s)?\s+new\s+device(?:\s+id)?)\s+(.+)$",
+                rf"^(?:the\s+)?(?:new\s+device(?:\s+id)?\s+(?:of|from)\s+the\s+{_latest}\s+device\s+change|"
+                rf"{_latest}\s+device\s+change(?:'s)?\s+new\s+device(?:\s+id)?){_opt_scope}\s+(.+)$",
                 re.I,
             ),
         ),
@@ -1119,15 +1162,15 @@ def _parse_atomic_predicate(s: str, strings: list[str]) -> ConditionNode:
         ("f.mins_since_device_change", r"\bdevice\s+(?:was\s+changed|change)\b"),
         (
             "f.mins_since_fail",
-            r"\b(?:minutes?|mins?)\s+since\s+(?:the\s+)?(?:last|latest)\s+failed\s+log\s*in\b|\b(?:last|latest)\s+failed\s+log\s*in\s+was\b",
+            rf"\b(?:minutes?|mins?)\s+since\s+(?:the\s+)?{_latest}\s+failed\s+log\s*in\b|\b{_latest}\s+failed\s+log\s*in\s+was\b",
         ),
         (
             "f.mins_since_login",
-            r"\b(?:minutes?|mins?)\s+since\s+(?:the\s+)?(?:last|latest)\s+(?:successful\s+)?log\s*in\b|\b(?:last|latest)\s+(?:successful\s+)?log\s*in\s+was\b",
+            rf"\b(?:minutes?|mins?)\s+since\s+(?:the\s+)?{_latest}\s+(?:successful\s+)?log\s*in\b|\b{_latest}\s+(?:successful\s+)?log\s*in\s+was\b",
         ),
         (
             "f.mins_since_out",
-            r"\b(?:minutes?|mins?)\s+since\s+(?:the\s+)?(?:last|latest)\s+(?:outgoing(?:\s+payment)?|money[- ]?out)\b|\b(?:last|latest)\s+outgoing\s+payment\s+was\b",
+            rf"\b(?:minutes?|mins?)\s+since\s+(?:the\s+)?{_latest}\s+(?:outgoing(?:\s+payment)?|money[- ]?out)\b|\b{_latest}\s+outgoing\s+payment\s+was\b",
         ),
     )
     for kw, pat in mins_since_map:
@@ -1144,18 +1187,30 @@ def _parse_atomic_predicate(s: str, strings: list[str]) -> ConditionNode:
     win = _extract_window_minutes(s)
 
     # 5a. Outgoing transfers to new payees sum: f.out_new_sum_90m
-    if win is not None and re.search(
-        r"\b(?:transfers?|outgoing)\s+to\s+(?:new\s+payees?|payees?\s+(?:they|this\s+customer|the\s+customer)?\s*never\s+paid\s+before)\b",
-        low,
+    if win is not None and re.search(r"\b(?:transfers?|outgoing)\b", low) and (
+        re.search(
+            r"\bto\s+(?:new\s+(?:payees?|counterpart(?:y|ies))|"
+            r"(?:payees?|counterpart(?:y|ies))\s+(?:they|this\s+customer|the\s+customer)?\s*never\s+paid\s+before)\b",
+            low,
+        )
+        or _NEW_PAYEE_FILTER_RE.search(s)
     ):
         kw = "f.out_new_sum_90m" if win == 90 else f"unknown.out_new_sum_{win}m"
-        node = _parse_windowed_numeric(s, strings, kw)
+        cleaned_new = _NEW_PAYEE_FILTER_RE.sub("", s)
+        node = _parse_windowed_numeric(cleaned_new, strings, kw)
         if node is not None:
             return node
 
     # 5b. Failed logins: f.dev_fail_30m, f.failed_25m, f.failed_logins_{20,30,45,60}m
     if re.search(r"\bfailed\s+(?:to\s+log\s*in|log\s*ins?)\b", low):
-        is_device = bool(re.search(r"\b(?:on|from)\s+(?:this|the(?:\s+same)?)\s+device\b|\bdevice(?:'s)?\s+failed\s+log\s*ins?\b", low))
+        is_device = bool(
+            re.search(
+                r"\b(?:of|on|from|for|with|using)\s+(?:this|the(?:\s+same)?|same)\s+device\b|"
+                r"\b(?:this|the(?:\s+same)?|same)\s+device(?:'s)?\b|"
+                r"\bdevice(?:'s)?\s+failed\s+log\s*ins?\b",
+                low,
+            )
+        )
         if is_device:
             kw = "f.dev_fail_30m" if win == 30 else f"unknown.dev_fail_{win or 0}m"
         else:
@@ -1203,21 +1258,29 @@ def _parse_atomic_predicate(s: str, strings: list[str]) -> ConditionNode:
             return node
 
     # 5d. Card features: f.small_card_10m, f.card_max_{30,120}m, f.card_cnt_5m, f.card_count_10m, f.card_txn_15m, f.card_30m
-    if re.search(r"\bsmall\s+card\s+(?:transactions?|payments?)\b", low):
+    if re.search(r"\bsmall\s+card\s+(?:transactions?|payments?|txns?)\b", low) or (
+        re.search(r"\bcard\s+(?:transactions?|payments?|txns?)\b", low) and _SMALL_CARD_FILTER_RE.search(s)
+    ):
         w = win if win is not None else 10
         kw = "f.small_card_10m" if w == 10 else f"unknown.small_card_{w}m"
-        node = _parse_windowed_numeric(s, strings, kw)
+        cleaned_small = _SMALL_CARD_FILTER_RE.sub("", s)
+        node = _parse_windowed_numeric(cleaned_small, strings, kw)
         if node is not None:
             return node
 
-    if re.search(r"\b(?:largest|max(?:imum)?|biggest|highest)\s+card\s+(?:transaction|payment)\b", low):
+    if re.search(
+        r"\b(?:largest|max(?:imum)?|biggest|highest)\s+(?:(?:earlier|prior|previous)\s+)?"
+        r"(?:(?:event\.)?amount\s+(?:among|of|over)\s+(?:(?:earlier|prior|previous)\s+)?)?"
+        r"card\s+(?:transactions?|payments?|txns?)\b",
+        low,
+    ):
         max_card_map = {30: "f.card_max_30m", 120: "f.card_max_120m"}
         kw = max_card_map.get(win, f"unknown.card_max_{win or 0}m") if win is not None else "unknown.card_max"
         node = _parse_windowed_numeric(s, strings, kw)
         if node is not None:
             return node
 
-    if win is not None and re.search(r"\bcard\s+(?:transactions?|payments?)\b", low):
+    if win is not None and re.search(r"\bcard\s+(?:transactions?|payments?|txns?)\b", low):
         card_cnt_map = {
             5: "f.card_cnt_5m",
             10: "f.card_count_10m",
@@ -1236,6 +1299,23 @@ def _parse_atomic_predicate(s: str, strings: list[str]) -> ConditionNode:
         if node is not None:
             return node
 
+    # 5e2. Device large transfers/cash-outs: f.dev_big_60m (check BEFORE MFS cash-out count so 60m cash-out doesn't steal it)
+    if re.search(
+        r"\b(?:large|big)\s+(?:transfers?|cash-?outs?|payments?|outgoing)\b.*\bdevice\b|"
+        r"\bdevice\b.*\b(?:large|big)\s+(?:transfers?|cash-?outs?|payments?)\b",
+        low,
+    ) or (
+        re.search(r"\bdevice\b", low)
+        and _DEV_BIG_FILTER_RE.search(s)
+        and re.search(r"\b(?:transfers?|cash-?outs?|payments?|outgoing)\b", low)
+    ):
+        w = win if win is not None else 60
+        kw = "f.dev_big_60m" if w == 60 else f"unknown.dev_big_{w}m"
+        cleaned_big = _DEV_BIG_FILTER_RE.sub("", s)
+        node = _parse_windowed_numeric(cleaned_big, strings, kw)
+        if node is not None:
+            return node
+
     # 5f. MFS cash-outs: f.agents_90m, f.cash_max_45m, f.cashouts_10m, f.cash_count_60m
     if re.search(r"\b(?:distinct|different|unique)\s+(?:mfs\s+)?agents?\b", low):
         w = win if win is not None else 90
@@ -1244,7 +1324,12 @@ def _parse_atomic_predicate(s: str, strings: list[str]) -> ConditionNode:
         if node is not None:
             return node
 
-    if re.search(r"\b(?:largest|max(?:imum)?|biggest|highest)\s+(?:mfs\s+)?cash-?out\b", low):
+    if re.search(
+        r"\b(?:largest|max(?:imum)?|biggest|highest)\s+(?:(?:earlier|prior|previous)\s+)?"
+        r"(?:(?:event\.)?amount\s+(?:among|of|over)\s+(?:(?:earlier|prior|previous)\s+)?)?"
+        r"(?:mfs\s+)?cash-?outs?\b",
+        low,
+    ):
         w = win if win is not None else 45
         kw = "f.cash_max_45m" if w == 45 else f"unknown.cash_max_{w}m"
         node = _parse_windowed_numeric(s, strings, kw)
@@ -1260,7 +1345,7 @@ def _parse_atomic_predicate(s: str, strings: list[str]) -> ConditionNode:
 
     # 5g. Distinct senders / payers to payee: f.senders_15m, f.cp_senders_30m, f.payers_60m, f.senders_to_cp_60m
     if re.search(r"\b(?:distinct|different|unique)\s+(?:senders?|payers?|accounts?)\b", low) and re.search(
-        r"\b(?:to\s+(?:this|the)\s+(?:payee|counterparty)|paid\s+(?:this|the)\s+(?:payee|counterparty)|senders?|payers?)\b",
+        r"\b(?:to\s+(?:this|the(?:\s+same)?|same)\s+(?:payee|counterparty)|paid\s+(?:this|the(?:\s+same)?|same)\s+(?:payee|counterparty)|senders?|payers?)\b",
         low,
     ):
         if win == 15:
@@ -1280,15 +1365,12 @@ def _parse_atomic_predicate(s: str, strings: list[str]) -> ConditionNode:
         if node is not None:
             return node
 
-    # 5h. Device & customer windowed features: f.dev_big_60m, f.dev_people_60m, f.devices_60m, f.cust_amt_60m, f.tr_max_60m
-    if re.search(r"\b(?:large|big)\s+(?:transfers?|cash-?outs?|payments?|outgoing)\b.*\bdevice\b|\bdevice\b.*\b(?:large|big)\s+(?:transfers?|cash-?outs?|payments?)\b", low):
-        w = win if win is not None else 60
-        kw = "f.dev_big_60m" if w == 60 else f"unknown.dev_big_{w}m"
-        node = _parse_windowed_numeric(s, strings, kw)
-        if node is not None:
-            return node
-
-    if re.search(r"\b(?:distinct|different|unique)\s+(?:customers?|people|accounts?)\s+(?:on|using)\s+(?:this|the)\s+device\b", low):
+    # 5h. Device & customer windowed features: f.dev_people_60m, f.devices_60m, f.tr_max_60m, f.cust_amt_60m
+    if re.search(
+        r"\b(?:distinct|different|unique)\s+(?:customers?|people|accounts?)\s+"
+        r"(?:on|using|from|of|sharing)\s+(?:this|the(?:\s+same)?|same)\s+device\b",
+        low,
+    ):
         w = win if win is not None else 60
         kw = "f.dev_people_60m" if w == 60 else f"unknown.dev_people_{w}m"
         node = _parse_windowed_numeric(s, strings, kw)
@@ -1302,14 +1384,26 @@ def _parse_atomic_predicate(s: str, strings: list[str]) -> ConditionNode:
         if node is not None:
             return node
 
-    if re.search(r"\b(?:largest|max(?:imum)?|biggest|highest)\s+transfer\b", low):
+    if re.search(
+        r"\b(?:largest|max(?:imum)?|biggest|highest)\s+(?:(?:earlier|prior|previous)\s+)?"
+        r"(?:(?:event\.)?amount\s+(?:among|of|over)\s+(?:(?:earlier|prior|previous)\s+)?)?"
+        r"transfers?\b",
+        low,
+    ):
         w = win if win is not None else 60
         kw = "f.tr_max_60m" if w == 60 else f"unknown.tr_max_{w}m"
         node = _parse_windowed_numeric(s, strings, kw)
         if node is not None:
             return node
 
-    if win is not None and re.search(r"\bcustomer(?:'s)?\s+(?:total\s+)?(?:transfer|login|combined)\s+amount\b", low):
+    if win is not None and (
+        re.search(r"\bcustomer(?:'s)?\s+(?:total\s+)?(?:transfer|login|combined)\s+amount\b", low)
+        or (
+            re.search(r"\b(?:sum|total)\b", low)
+            and re.search(r"\b(?:transfers?\s+or\s+log\s*ins?|log\s*ins?\s+or\s+transfers?)\b", low)
+            and re.search(r"\bcustomer\b", low)
+        )
+    ):
         kw = "f.cust_amt_60m" if win == 60 else f"unknown.cust_amt_{win}m"
         node = _parse_windowed_numeric(s, strings, kw)
         if node is not None:
@@ -1534,6 +1628,23 @@ def _parse_atomic_predicate(s: str, strings: list[str]) -> ConditionNode:
     )
     if m_seg:
         return LeafCondition("event.customer.segment", "eq", m_seg.group(1).upper())
+
+    # 12b. Customer age band shorthand (§1.7 p. 7: "aged 60 or more" -> "60+", "aged 18 to 25" -> "18-25")
+    m_age_plus = re.match(
+        r"^(?:(?:the\s+)?customer\s+(?:is\s+)?)?(not\s+)?aged\s+(\d+)\s*(?:\+|or\s+(?:more|older|above|over))$",
+        low,
+    )
+    if m_age_plus:
+        op = "neq" if m_age_plus.group(1) else "eq"
+        return LeafCondition("event.customer.age_band", op, f"{m_age_plus.group(2)}+")
+
+    m_age_range = re.match(
+        r"^(?:(?:the\s+)?customer\s+(?:is\s+)?)?(not\s+)?aged\s+(\d+)\s*(?:to|-|–)\s*(\d+)$",
+        low,
+    )
+    if m_age_range:
+        op = "neq" if m_age_range.group(1) else "eq"
+        return LeafCondition("event.customer.age_band", op, f"{m_age_range.group(2)}-{m_age_range.group(3)}")
 
     # 13. Undefined concept fallback (§1.4 p. 4, §1.6 item 5 p. 6):
     #     If the clause has a valid operator/comparison/typed-literal structure on an

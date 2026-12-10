@@ -10,7 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from app.features.keyword_registry import KEYWORD_REGISTRY
+from app.features.keyword_registry import (
+    BUILTIN_FACT_SPECS,
+    FEATURE_SPECS,
+    KEYWORD_REGISTRY,
+)
 from app.rules.ast_schema import (
     MAX_AST_DEPTH,
     AllCondition,
@@ -735,3 +739,597 @@ class TestCompilationErrors:
             compile_ruleset(raw)
         assert exc.value.status_code == 422
         assert exc.value.code == "COMPILATION_FAILED"
+
+
+# ---------------------------------------------------------------------------
+# 7. Exhaustive §1.7 & §2 Stress Suite (All 49 f.*, All 8 Built-ins, Key event.*,
+#    Age Bands, Compound Noun-Phrase ORs, Negative Numbers, Typed Mismatches, Empty Groups)
+# ---------------------------------------------------------------------------
+
+_ALL_49_FEATURE_STRESS_CASES: list[tuple[str, str, str, object]] = [
+    # (rule_text, expected_fact, expected_op, expected_value)
+    # 1. f.agents_90m
+    (
+        "If the number of different MFS agents in the 90 minutes before this one is 3 or more, then hold it as MULE_ACTIVITY, and keep checking.",
+        "f.agents_90m",
+        "gte",
+        3,
+    ),
+    # 2. f.bills_20m
+    (
+        "If bill payments in the 20 minutes before this one is 4 or more, then hold it as MULE_ACTIVITY, and keep checking.",
+        "f.bills_20m",
+        "gte",
+        4,
+    ),
+    # 3. f.card_30m
+    (
+        "If card payments in the 30 minutes before this one is 6 or more, then hold it as CARD_TESTING, and keep checking.",
+        "f.card_30m",
+        "gte",
+        6,
+    ),
+    # 4. f.card_cnt_5m
+    (
+        "If card payments in the 5 minutes before this one is 3 or more, then hold it as CARD_TESTING, and keep checking.",
+        "f.card_cnt_5m",
+        "gte",
+        3,
+    ),
+    # 5. f.card_count_10m
+    (
+        "If card payments in the 10 minutes before this one is 5 or more, then hold it as CARD_TESTING, and keep checking.",
+        "f.card_count_10m",
+        "gte",
+        5,
+    ),
+    # 6. f.card_max_120m
+    (
+        "If the largest earlier card payment amount in the 120 minutes is 25000 Taka or more, then hold it as CARD_TESTING, and keep checking.",
+        "f.card_max_120m",
+        "gte",
+        25000,
+    ),
+    # 7. f.card_max_30m
+    (
+        "If the largest earlier card transaction amount in the 30 minutes before this one is at least 10000 Taka, then hold it as CARD_TESTING, and keep checking.",
+        "f.card_max_30m",
+        "gte",
+        10000,
+    ),
+    # 8. f.card_txn_15m
+    (
+        "If card transactions in the 15 minutes before this one is 4 or more, then hold it as CARD_TESTING, and keep checking.",
+        "f.card_txn_15m",
+        "gte",
+        4,
+    ),
+    # 9. f.cash_count_60m
+    (
+        "If MFS cash-outs in the 60 minutes before this one is 4 or more, then hold it as MULE_ACTIVITY, and keep checking.",
+        "f.cash_count_60m",
+        "gte",
+        4,
+    ),
+    # 10. f.cash_max_45m
+    (
+        "If the largest earlier MFS cash-out amount in the 45 minutes before this one is 20000 Taka or more, then hold it as MULE_ACTIVITY, and keep checking.",
+        "f.cash_max_45m",
+        "gte",
+        20000,
+    ),
+    # 11. f.cashouts_10m
+    (
+        "If MFS cash-outs in the 10 minutes before this one is 2 or more, then hold it as MULE_ACTIVITY, and keep checking.",
+        "f.cashouts_10m",
+        "gte",
+        2,
+    ),
+    # 12. f.cp_senders_30m
+    (
+        "If the number of different accounts sending to the same payee in the 30 minutes is 4 or more, then hold it as MULE_ACTIVITY, and keep checking.",
+        "f.cp_senders_30m",
+        "gte",
+        4,
+    ),
+    # 13. f.cust_amt_60m (Bug 1 + Bug 10)
+    (
+        "If the sum of amounts over earlier transfers or logins of the same customer in the 60 minutes is at least 75000 Taka, then hold it as ACCOUNT_TAKEOVER, and keep checking.",
+        "f.cust_amt_60m",
+        "gte",
+        75000,
+    ),
+    # 14. f.dev_big_60m (Bug 1 + Bug 11 — must extract K=2, NOT 10000!)
+    (
+        "If the same device has 2 or more transfers or MFS cash-outs of at least 10000 Taka in the 60 minutes, then decline it as MULE_ACTIVITY, and stop here.",
+        "f.dev_big_60m",
+        "gte",
+        2,
+    ),
+    # 15. f.dev_fail_30m (Bug 4 — "of the same device")
+    (
+        "If failed logins of the same device in the 30 minutes is 3 or more, then hold it as ACCOUNT_TAKEOVER, and keep checking.",
+        "f.dev_fail_30m",
+        "gte",
+        3,
+    ),
+    # 16. f.dev_people_60m (Bug 1 + Bug 12)
+    (
+        "If the number of different customers using the same device for logins or transfers in the 60 minutes is 3 or more, then decline it as MULE_ACTIVITY, and stop here.",
+        "f.dev_people_60m",
+        "gte",
+        3,
+    ),
+    # 17. f.devices_60m
+    (
+        "If the number of different devices in the 60 minutes before this one is 3 or more, then hold it as ACCOUNT_TAKEOVER, and keep checking.",
+        "f.devices_60m",
+        "gte",
+        3,
+    ),
+    # 18. f.failed_25m
+    (
+        "If failed logins in the 25 minutes before this event is 3 or more, then hold it as ACCOUNT_TAKEOVER, and keep checking.",
+        "f.failed_25m",
+        "gte",
+        3,
+    ),
+    # 19. f.failed_logins_20m
+    (
+        "If failed logins in the 20 minutes before this event is 2 or more, then hold it as ACCOUNT_TAKEOVER, and keep checking.",
+        "f.failed_logins_20m",
+        "gte",
+        2,
+    ),
+    # 20. f.failed_logins_30m
+    (
+        "If failed logins in the 30 minutes before this event is 4 or more, then hold it as ACCOUNT_TAKEOVER, and keep checking.",
+        "f.failed_logins_30m",
+        "gte",
+        4,
+    ),
+    # 21. f.failed_logins_45m
+    (
+        "If failed logins in the 45 minutes before this event is 2 or more, then hold it as ACCOUNT_TAKEOVER, and keep checking.",
+        "f.failed_logins_45m",
+        "gte",
+        2,
+    ),
+    # 22. f.failed_logins_60m
+    (
+        "If failed logins in the 60 minutes before this event is 5 or more, then hold it as ACCOUNT_TAKEOVER, and keep checking.",
+        "f.failed_logins_60m",
+        "gte",
+        5,
+    ),
+    # 23. f.last_memo (Bug 7)
+    (
+        'If the memo of the latest earlier transfer contains "bonus", then hold it as SOCIAL_ENGINEERING_SCAM, and keep checking.',
+        "f.last_memo",
+        "contains_any",
+        ["bonus"],
+    ),
+    # 24. f.last_out_memo (Bug 1 + Bug 8)
+    (
+        'If the memo of the latest earlier transfer or MFS cash-out contains "urgent", then hold it as SOCIAL_ENGINEERING_SCAM, and keep checking.',
+        "f.last_out_memo",
+        "contains_any",
+        ["urgent"],
+    ),
+    # 25. f.last_reset_method (Bug 9)
+    (
+        'If the method of the latest earlier password reset equals "SMS_OTP", then hold it as ACCOUNT_TAKEOVER, and keep checking.',
+        "f.last_reset_method",
+        "eq",
+        "SMS_OTP",
+    ),
+    # 26. f.mins_since_device_change
+    (
+        "If the device was changed 15 minutes ago or less, then hold it as ACCOUNT_TAKEOVER, and keep checking.",
+        "f.mins_since_device_change",
+        "lte",
+        15,
+    ),
+    # 27. f.mins_since_fail
+    (
+        "If minutes since the latest earlier failed login is 10 or less, then hold it as ACCOUNT_TAKEOVER, and keep checking.",
+        "f.mins_since_fail",
+        "lte",
+        10,
+    ),
+    # 28. f.mins_since_login
+    (
+        "If minutes since the latest earlier successful login is 5 or less, then hold it as ACCOUNT_TAKEOVER, and keep checking.",
+        "f.mins_since_login",
+        "lte",
+        5,
+    ),
+    # 29. f.mins_since_out
+    (
+        "If minutes since the latest earlier outgoing payment is 5 or less, then hold it as MULE_ACTIVITY, and keep checking.",
+        "f.mins_since_out",
+        "lte",
+        5,
+    ),
+    # 30. f.mins_since_reset
+    (
+        "If the password was reset 20 minutes ago or less, then hold it as ACCOUNT_TAKEOVER, and keep checking.",
+        "f.mins_since_reset",
+        "lte",
+        20,
+    ),
+    # 31. f.mins_since_sim_swap
+    (
+        "If the SIM was swapped 60 minutes ago or less, then hold it as ACCOUNT_TAKEOVER, and keep checking.",
+        "f.mins_since_sim_swap",
+        "lte",
+        60,
+    ),
+    # 32. f.new_device (Bug 5)
+    (
+        'If the new device of the latest earlier device change equals "DEV-99", then hold it as ACCOUNT_TAKEOVER, and keep checking.',
+        "f.new_device",
+        "eq",
+        "DEV-99",
+    ),
+    # 33. f.out_cnt_60m
+    (
+        "If outgoing payments in the 60 minutes before this one is 5 or more, then hold it as MULE_ACTIVITY, and keep checking.",
+        "f.out_cnt_60m",
+        "gte",
+        5,
+    ),
+    # 34. f.out_count_10m
+    (
+        "If outgoing payments in the 10 minutes before this one is 1 or more, then hold it as ACCOUNT_TAKEOVER, and keep checking.",
+        "f.out_count_10m",
+        "gte",
+        1,
+    ),
+    # 35. f.out_count_15m
+    (
+        "If outgoing payments in the 15 minutes before this one is 2 or more, then hold it as MULE_ACTIVITY, and keep checking.",
+        "f.out_count_15m",
+        "gte",
+        2,
+    ),
+    # 36. f.out_count_20m
+    (
+        "If outgoing payments in the 20 minutes before this one is 3 or more, then hold it as MULE_ACTIVITY, and keep checking.",
+        "f.out_count_20m",
+        "gte",
+        3,
+    ),
+    # 37. f.out_count_25m
+    (
+        "If outgoing payments in the 25 minutes before this one is 4 or more, then hold it as MULE_ACTIVITY, and keep checking.",
+        "f.out_count_25m",
+        "gte",
+        4,
+    ),
+    # 38. f.out_count_30m
+    (
+        "If outgoing payments in the 30 minutes before this one is 5 or more, then hold it as MULE_ACTIVITY, and keep checking.",
+        "f.out_count_30m",
+        "gte",
+        5,
+    ),
+    # 39. f.out_new_sum_90m (Bug 12 — "of the same account to new payees")
+    (
+        "If the sum of earlier transfers of the same account to new payees in the 90 minutes is at least 30000 Taka, then hold it as ACCOUNT_TAKEOVER, and keep checking.",
+        "f.out_new_sum_90m",
+        "gte",
+        30000,
+    ),
+    # 40. f.out_sum_15m
+    (
+        "If total outgoing amount in the 15 minutes before this one is at least 20000 Taka, then hold it as MULE_ACTIVITY, and keep checking.",
+        "f.out_sum_15m",
+        "gte",
+        20000,
+    ),
+    # 41. f.out_sum_30m
+    (
+        "If total outgoing amount in the 30 minutes before this one is at least 40000 Taka, then hold it as MULE_ACTIVITY, and keep checking.",
+        "f.out_sum_30m",
+        "gte",
+        40000,
+    ),
+    # 42. f.out_sum_30m_inc
+    (
+        "If total outgoing amount in the 30 minutes before this one including this one is at least 50000 Taka, then hold it as MULE_ACTIVITY, and keep checking.",
+        "f.out_sum_30m_inc",
+        "gte",
+        50000,
+    ),
+    # 43. f.out_sum_60m
+    (
+        "If total outgoing amount in the 60 minutes before this one is at least 60000 Taka, then hold it as MULE_ACTIVITY, and keep checking.",
+        "f.out_sum_60m",
+        "gte",
+        60000,
+    ),
+    # 44. f.out_sum_90m
+    (
+        "If total outgoing amount in the 90 minutes before this one is at least 80000 Taka, then hold it as MULE_ACTIVITY, and keep checking.",
+        "f.out_sum_90m",
+        "gte",
+        80000,
+    ),
+    # 45. f.payers_60m
+    (
+        "If distinct payers to this payee in the 60 minutes before this one is 5 or more, then hold it as MULE_ACTIVITY, and keep checking.",
+        "f.payers_60m",
+        "gte",
+        5,
+    ),
+    # 46. f.senders_15m
+    (
+        "If distinct senders to this payee in the 15 minutes before this one is 3 or more, then hold it as MULE_ACTIVITY, and keep checking.",
+        "f.senders_15m",
+        "gte",
+        3,
+    ),
+    # 47. f.senders_to_cp_60m
+    (
+        "If distinct senders to this payee in the 60 minutes including this one is 5 or more, then hold it as MULE_ACTIVITY, and keep checking.",
+        "f.senders_to_cp_60m",
+        "gte",
+        5,
+    ),
+    # 48. f.small_card_10m (Bug 3 — "of at most 100 Taka", must extract 3, NOT 100!)
+    (
+        "If the card has 3 or more card payments of at most 100 Taka in the 10 minutes, then decline it as CARD_TESTING, and stop here.",
+        "f.small_card_10m",
+        "gte",
+        3,
+    ),
+    # 49. f.tr_max_60m (Bug 6 — "largest earlier transfer amount" vs event.amount)
+    (
+        "If the largest earlier transfer amount in the 60 minutes is 40000 Taka or more, then hold it as MULE_ACTIVITY, and keep checking.",
+        "f.tr_max_60m",
+        "gte",
+        40000,
+    ),
+]
+
+_EXTRA_BUG_AND_EDGE_STRESS_CASES: list[tuple[str, str, str, object]] = [
+    # All 8 built-ins
+    (
+        "If the account's available balance is less than 5000 Taka, then hold it as ACCOUNT_TAKEOVER, and keep checking.",
+        "account.balance",
+        "lt",
+        5000,
+    ),
+    (
+        "If the hour in Dhaka is 2 or less, then hold it as ACCOUNT_TAKEOVER, and keep checking.",
+        "txn.hour",
+        "lte",
+        2,
+    ),
+    (
+        "If the location does not match the customer's home, then hold it as ACCOUNT_TAKEOVER, and keep checking.",
+        "txn.geo_is_home",
+        "eq",
+        False,
+    ),
+    (
+        "If the percentage of the customer's average monthly outgoing is 200 or more, then hold it as ACCOUNT_TAKEOVER, and keep checking.",
+        "txn.amount_pct_of_monthly_avg",
+        "gte",
+        200,
+    ),
+    (
+        "If it's a transfer to a new payee, then hold it as ACCOUNT_TAKEOVER, and keep checking.",
+        "counterparty.is_new",
+        "eq",
+        True,
+    ),
+    (
+        "If days since first paid this payee is 7 or less, then hold it as MULE_ACTIVITY, and keep checking.",
+        "counterparty.first_seen_days",
+        "lte",
+        7,
+    ),
+    (
+        "If analysts have confirmed this payee as a fraudster, then decline it as SOCIAL_ENGINEERING_SCAM, and stop here.",
+        "counterparty.confirmed_fraud",
+        "eq",
+        True,
+    ),
+    (
+        "If the beneficiary was added 30 minutes ago or less, then decline it as ACCOUNT_TAKEOVER, and stop here.",
+        "counterparty.mins_since_beneficiary_add",
+        "lte",
+        30,
+    ),
+    # Bug 2: event.customer.age_band plain-English forms (§1.7 p. 7)
+    (
+        "If the customer is aged 60 or more, then hold it as SOCIAL_ENGINEERING_SCAM, and keep checking.",
+        "event.customer.age_band",
+        "eq",
+        "60+",
+    ),
+    (
+        "If aged 18 to 25, then hold it as CARD_TESTING, and keep checking.",
+        "event.customer.age_band",
+        "eq",
+        "18-25",
+    ),
+    (
+        "If the customer is aged 26 to 35, then hold it as MULE_ACTIVITY, and keep checking.",
+        "event.customer.age_band",
+        "eq",
+        "26-35",
+    ),
+    (
+        "If the customer is aged 36 to 45, then hold it as MULE_ACTIVITY, and keep checking.",
+        "event.customer.age_band",
+        "eq",
+        "36-45",
+    ),
+    (
+        "If the customer is aged 46 to 59, then hold it as MULE_ACTIVITY, and keep checking.",
+        "event.customer.age_band",
+        "eq",
+        "46-59",
+    ),
+    # Bug 3 alternate phrasing ("100 Taka or less" with "at least 4")
+    (
+        "If the card has at least 4 card payments of 100 Taka or less in the 10 minutes before this one, then decline it as CARD_TESTING, and stop here.",
+        "f.small_card_10m",
+        "gte",
+        4,
+    ),
+    # Bug 4 alternate phrasing ("from the same device")
+    (
+        "If failed logins from the same device in the 30 minutes is 5 or more, then hold it as ACCOUNT_TAKEOVER, and keep checking.",
+        "f.dev_fail_30m",
+        "gte",
+        5,
+    ),
+    # Bug 5 alternate phrasings ("from the latest device change", "latest device change's new device")
+    (
+        'If the new device from the latest device change equals "DEV-42", then hold it as ACCOUNT_TAKEOVER, and keep checking.',
+        "f.new_device",
+        "eq",
+        "DEV-42",
+    ),
+    (
+        'If the latest device change\'s new device equals "DEV-77", then hold it as ACCOUNT_TAKEOVER, and keep checking.',
+        "f.new_device",
+        "eq",
+        "DEV-77",
+    ),
+    # Bug 6 alternate phrasing ("largest event.amount among earlier transfers")
+    (
+        "If the largest event.amount among earlier transfers of the same account in the 60 minutes is at least 55000, then hold it as MULE_ACTIVITY, and keep checking.",
+        "f.tr_max_60m",
+        "gte",
+        55000,
+    ),
+    # Bug 7 alternate phrasing ("latest earlier transfer's memo")
+    (
+        'If the latest earlier transfer\'s memo contains "lottery", then hold it as SOCIAL_ENGINEERING_SCAM, and keep checking.',
+        "f.last_memo",
+        "contains_any",
+        ["lottery"],
+    ),
+    # Bug 8 alternate phrasing ("latest outgoing memo")
+    (
+        'If the latest outgoing memo contains "otp", then hold it as SOCIAL_ENGINEERING_SCAM, and keep checking.',
+        "f.last_out_memo",
+        "contains_any",
+        ["otp"],
+    ),
+    # Bug 9 alternate phrasing ("latest password reset method")
+    (
+        'If the latest password reset method equals "EMAIL", then hold it as ACCOUNT_TAKEOVER, and keep checking.',
+        "f.last_reset_method",
+        "eq",
+        "EMAIL",
+    ),
+    # Bug 11 alternate phrasing (comma-formatted 10,000 + "at least 3")
+    (
+        "If the same device has at least 3 transfers or MFS cash-outs of at least 10,000 Taka in the 60 minutes, then decline it as MULE_ACTIVITY, and stop here.",
+        "f.dev_big_60m",
+        "gte",
+        3,
+    ),
+    # Bug 12 alternate phrasing ("whose first_seen is missing or null ... 90 minutes")
+    (
+        "If the sum of earlier transfers of the same account whose first_seen is missing or null in the 90 minutes is at least 25000 Taka, then hold it as ACCOUNT_TAKEOVER, and keep checking.",
+        "f.out_new_sum_90m",
+        "gte",
+        25000,
+    ),
+    # Negative numbers
+    (
+        "If the account's available balance is less than -500 Taka, then hold it as ACCOUNT_TAKEOVER, and keep checking.",
+        "account.balance",
+        "lt",
+        -500,
+    ),
+    (
+        "If event.amount >= -10, then approve it, and stop here.",
+        "event.amount",
+        "gte",
+        -10,
+    ),
+    # Typed mismatches (§1.7)
+    (
+        "If whether the payee is new equals the number 1, then hold it as ACCOUNT_TAKEOVER, and keep checking.",
+        "counterparty.is_new",
+        "eq",
+        1,
+    ),
+    (
+        'If the amount equals the string "7000", then hold it as ACCOUNT_TAKEOVER, and stop here.',
+        "event.amount",
+        "eq",
+        "7000",
+    ),
+]
+
+
+class TestOfficialRuleLanguageStressSuite:
+    def test_stress_suite_covers_all_49_features_and_all_8_builtins(self) -> None:
+        covered_features = {fact for _, fact, _, _ in _ALL_49_FEATURE_STRESS_CASES}
+        expected_features = {spec.keyword for spec in FEATURE_SPECS}
+        assert len(expected_features) == 49
+        assert covered_features == expected_features
+
+        covered_builtins = {fact for _, fact, _, _ in _EXTRA_BUG_AND_EDGE_STRESS_CASES}
+        expected_builtins = {spec.keyword for spec in BUILTIN_FACT_SPECS}
+        assert len(expected_builtins) == 8
+        assert expected_builtins.issubset(covered_builtins)
+
+    @pytest.mark.parametrize(
+        "text,expected_fact,expected_op,expected_value",
+        _ALL_49_FEATURE_STRESS_CASES + _EXTRA_BUG_AND_EDGE_STRESS_CASES,
+        ids=[
+            f"{i + 1:02d}_{fact}_{op}"
+            for i, (_, fact, op, _) in enumerate(
+                _ALL_49_FEATURE_STRESS_CASES + _EXTRA_BUG_AND_EDGE_STRESS_CASES
+            )
+        ],
+    )
+    def test_compile_all_49_features_builtins_and_bug_fixes(
+        self,
+        text: str,
+        expected_fact: str,
+        expected_op: str,
+        expected_value: object,
+    ) -> None:
+        rule = _compile_single(text)
+        assert expected_fact in rule.referenced_facts, (
+            f"Expected {expected_fact!r} in referenced_facts {rule.referenced_facts!r} for: {text}"
+        )
+        assert not any(f.startswith("unknown.") for f in rule.referenced_facts), (
+            f"Unexpected unknown.* in referenced_facts {rule.referenced_facts!r} for: {text}"
+        )
+        assert rule.condition == LeafCondition(expected_fact, expected_op, expected_value), (  # type: ignore[arg-type]
+            f"Got {rule.condition!r} for: {text}"
+        )
+
+    def test_compound_or_noun_phrases_combined_with_real_boolean_or(self) -> None:
+        rule = _compile_single(
+            "If the same device has 2 or more transfers or MFS cash-outs of at least 10000 Taka in the 60 minutes "
+            "or the number of different customers using the same device for logins or transfers in the 60 minutes is 3 or more, "
+            "then decline it as MULE_ACTIVITY, and stop here."
+        )
+        assert rule.condition == AnyCondition(
+            (
+                LeafCondition("f.dev_big_60m", "gte", 2),
+                LeafCondition("f.dev_people_60m", "gte", 3),
+            )
+        )
+        assert rule.referenced_facts == ("f.dev_big_60m", "f.dev_people_60m")
+
+    def test_empty_all_condition(self) -> None:
+        rule = _compile_single(
+            "If all of an empty list of conditions are met, which is always true, then approve it, and stop here."
+        )
+        assert rule.condition == AllCondition(())
+        assert rule.referenced_facts == ()
+        assert eval_condition(rule.condition, {}) is True
